@@ -20,7 +20,7 @@ essa planilha.
 | Auditoria | admin | Quem alterou o quê, quando, com valor anterior e novo |
 
 Papéis: **Admin** (vê e edita tudo, inclusive salário) e **Recrutador**
-(cadastra e atualiza vagas, sem acesso a salário, usuários ou auditoria geral).
+(cadastra e atualiza vagas, inclusive salário; sem acesso a usuários, listas ou auditoria geral).
 
 ## Segurança e governança
 
@@ -29,7 +29,7 @@ publicável do código não lê nada sem estar logado e cadastrado.
 
 - **Porteiro de login:** só cria conta para e-mail `@wap.ind.br` cadastrado e ativo em Usuários. Qualquer outro e-mail é recusado pelo próprio banco.
 - **RLS em todas as tabelas**, negando tudo por padrão. Visitante anônimo não tem permissão em nenhuma tabela.
-- **Salário em tabela separada**, legível e gravável só por admin.
+- **Salário em tabela separada:** desde 01/12/2026 todo usuário ativo vê, inclui e altera o salário das vagas que enxerga; toda mudança fica na auditoria (quem, quando, antes e depois). Salário de vaga excluída segue só com admin.
 - **Sem exclusão física.** Vaga é "excluída" com motivo, só por admin, e pode ser restaurada. Não existe permissão de DELETE.
 - **Auditoria imutável** de vagas, salários, usuários e listas (antes, depois, usuário, data e hora). Nem admin consegue apagar ou alterar.
 - **Carimbos automáticos** (criado por, alterado por, datas, versão) preenchidos pelo banco, ignorando o que o navegador enviar.

@@ -6,10 +6,12 @@ import {
   type Dominio,
   listarDominios,
   listarPerfis,
+  listarSalarios,
   listarVagas,
   mesclarVaga,
   type Perfil,
   type PerfilDb,
+  type Salarios,
   type VagaDb,
 } from "@/lib/dados";
 import { Sk, SkLinhas, useAbasLiquidas, useScrollFloat } from "@/efeitos";
@@ -161,10 +163,15 @@ function Area({ perfil, aoExpirar }: { perfil: Perfil; aoExpirar: () => void }) 
   const pendentes = useRef<Record<string, unknown>[]>([]);
   const ultimaCargaCompleta = useRef(Date.now()); // a primeira carga já está a caminho
 
+  const [salarios, setSalarios] = useState<Salarios>(() => new Map());
+
   const recarregarVagas = useCallback(async () => {
     setCarregando(true);
     try {
-      setVagas(await listarVagas());
+      // Salário vem de outra tabela; se falhar, a lista de vagas aparece mesmo assim.
+      const [v, s] = await Promise.all([listarVagas(), listarSalarios().catch(() => null)]);
+      setVagas(v);
+      if (s) setSalarios(s);
       ultimaCargaCompleta.current = Date.now();
       setAtualizadoEm(new Date());
       setErro("");
@@ -180,6 +187,15 @@ function Area({ perfil, aoExpirar }: { perfil: Perfil; aoExpirar: () => void }) 
     if (!linhas.length) return;
     setVagas((atual) => linhas.reduce(mesclarVaga, atual));
     setAtualizadoEm(new Date());
+  }, []);
+
+  const aplicarSalario = useCallback((vagaId: number, valor: number | null) => {
+    setSalarios((atual) => {
+      if (atual.get(vagaId) === valor && atual.has(vagaId)) return atual;
+      const novo = new Map(atual);
+      novo.set(vagaId, valor);
+      return novo;
+    });
   }, []);
 
   const recarregarApoio = useCallback(async () => {
@@ -228,6 +244,16 @@ function Area({ perfil, aoExpirar }: { perfil: Perfil; aoExpirar: () => void }) 
         conectouAntes = true;
       });
 
+    // Salários em canal próprio: se a tabela ainda não estiver no tempo real, o canal das vagas não é afetado.
+    const canalSalario = supabase
+      .channel("salarios-tempo-real")
+      .on("postgres_changes", { event: "*", schema: "public", table: "vagas_salario" }, (evento) => {
+        const linha = evento.new as { vaga_id?: unknown; salario?: unknown } | undefined;
+        if (!linha || typeof linha.vaga_id !== "number") return;
+        aplicarSalario(linha.vaga_id, linha.salario === null || linha.salario === undefined ? null : Number(linha.salario));
+      })
+      .subscribe();
+
     // Rede de segurança: ao voltar para a aba depois de um tempo fora, confere tudo.
     const aoVoltar = () => {
       if (document.visibilityState === "visible" && Date.now() - ultimaCargaCompleta.current > 5 * 60 * 1000)
@@ -238,8 +264,9 @@ function Area({ perfil, aoExpirar }: { perfil: Perfil; aoExpirar: () => void }) 
       document.removeEventListener("visibilitychange", aoVoltar);
       window.clearTimeout(timer.current);
       void supabase.removeChannel(canal);
+      void supabase.removeChannel(canalSalario);
     };
-  }, [recarregarVagas, recarregarApoio, aplicarVagas]);
+  }, [recarregarVagas, recarregarApoio, aplicarVagas, aplicarSalario]);
 
   useEffect(() => preCarregarTelas(admin), [admin]);
 
@@ -347,7 +374,11 @@ function Area({ perfil, aoExpirar }: { perfil: Perfil; aoExpirar: () => void }) 
             perfil={perfil}
             dominios={dominios}
             perfis={perfis}
-            onVagaSalva={(linha) => (linha ? aplicarVagas([linha]) : undefined)}
+            salarios={salarios}
+            onVagaSalva={(linha, salario) => {
+              if (linha) aplicarVagas([linha]);
+              if (salario) aplicarSalario(salario.vagaId, salario.valor);
+            }}
           />
         </>
       )}

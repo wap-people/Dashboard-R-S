@@ -163,6 +163,33 @@ export async function listarVagas(): Promise<VagaDb[]> {
   return todas;
 }
 
+/**
+ * Salário de cada vaga (tabela separada). Todo usuário ativo pode ler; só admin
+ * grava (regra no banco, migração 0002). Vaga sem salário cadastrado fica de fora.
+ */
+export type Salarios = Map<number, number | null>;
+
+export async function listarSalarios(): Promise<Salarios> {
+  const mapa: Salarios = new Map();
+  const passo = 1000;
+  for (let de = 0; ; de += passo) {
+    const { data, error } = await supabase
+      .from("vagas_salario")
+      .select("vaga_id,salario")
+      .order("vaga_id", { ascending: true })
+      .range(de, de + passo - 1);
+    if (error) throw error;
+    for (const s of data ?? []) mapa.set(s.vaga_id as number, s.salario === null ? null : Number(s.salario));
+    if (!data || data.length < passo) break;
+  }
+  return mapa;
+}
+
+export const formatarSalario = (v: number | null | undefined) =>
+  v === null || v === undefined
+    ? ""
+    : v.toLocaleString("pt-BR", { style: "currency", currency: "BRL", minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
 const CAMPOS_VAGA = COLUNAS_VAGA.split(",") as (keyof VagaDb)[];
 
 /** Fica só com as colunas que a tela usa (o evento do tempo real traz a linha inteira). */

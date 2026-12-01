@@ -73,7 +73,7 @@ export default function VagaForm({
   dominios: Dominio[];
   perfis: PerfilDb[];
   onFechar: () => void;
-  onSalvo: (linha?: Record<string, unknown>) => void;
+  onSalvo: (linha?: Record<string, unknown>, salario?: { vagaId: number; valor: number | null }) => void;
 }) {
   const admin = perfil.papel === "admin";
   const [form, setForm] = useState<Form>(() => paraForm(vaga, perfil));
@@ -113,7 +113,7 @@ export default function VagaForm({
   const alterado = CAMPOS_EDITAVEIS.some((c) => form[c] !== original[c]) || salario !== salarioOrig;
 
   useEffect(() => {
-    if (!vaga || !admin) return;
+    if (!vaga) return;
     void supabase
       .from("vagas_salario")
       .select("salario")
@@ -127,13 +127,12 @@ export default function VagaForm({
         setSalario(s);
         setSalarioOrig(s);
       });
-  }, [vaga, admin]);
+  }, [vaga]);
 
   useEffect(() => {
     if (aba !== "historico" || !vaga) return;
-    const filtro = admin
-      ? `and(tabela.eq.vagas,registro_id.eq.${vaga.id}),and(tabela.eq.vagas_salario,registro_id.eq.${vaga.id})`
-      : `and(tabela.eq.vagas,registro_id.eq.${vaga.id})`;
+    // O banco decide o que cada um vê da trilha (salário entra para todos os usuários ativos).
+    const filtro = `and(tabela.eq.vagas,registro_id.eq.${vaga.id}),and(tabela.eq.vagas_salario,registro_id.eq.${vaga.id})`;
     void supabase
       .from("auditoria")
       .select("id,em,acao,usuario_email,campos,antes,depois,tabela")
@@ -144,7 +143,7 @@ export default function VagaForm({
         if (error) setErro(mensagemErro(error));
         setHistorico((data ?? []) as Evento[]);
       });
-  }, [aba, vaga, admin]);
+  }, [aba, vaga]);
 
   const opcoes = (cat: Categoria, atual: string) => {
     const lista = dominios.filter((d) => d.categoria === cat && d.ativo).map((d) => d.valor);
@@ -189,6 +188,7 @@ export default function VagaForm({
       const payload = montarPayload();
       let id = vaga?.id;
       let salva: Record<string, unknown> | undefined;
+      let salarioSalvo: { vagaId: number; valor: number | null } | undefined;
       if (!vaga) {
         const { data, error } = await supabase.from("vagas").insert(payload).select(COLUNAS_VAGA).single();
         if (error) throw error;
@@ -209,15 +209,16 @@ export default function VagaForm({
         }
         salva = data[0] as Record<string, unknown>;
       }
-      if (admin && id && salario !== salarioOrig) {
+      if (id && salario !== salarioOrig) {
         const num = salario.trim() === "" ? null : Number(salario.replace(/\./g, "").replace(",", "."));
         if (num !== null && isNaN(num)) throw new Error("Salário inválido. Use apenas números, por exemplo 3500,00.");
         const { error } = await supabase.from("vagas_salario").upsert({ vaga_id: id, salario: num });
         if (error) throw error;
+        salarioSalvo = { vagaId: id, valor: num };
       }
       // Vaga que acabou de ser fechada: alguém foi contratado. Confete.
       if (form.status === "Fechada" && vaga?.status !== "Fechada") confete();
-      onSalvo(salva);
+      onSalvo(salva, salarioSalvo);
     } catch (e) {
       setErro(mensagemErro(e));
     } finally {
@@ -420,19 +421,15 @@ export default function VagaForm({
             {campoTexto("data_fechamento", { tipo: "date" })}
             {campoTexto("data_admissao", { tipo: "date" })}
             <div className="md:col-span-2">{campoTexto("contratado")}</div>
-            {admin ? (
-              <Rotulo texto="Salário (visível só para admin)">
-                <input
-                  className={inputCls}
-                  inputMode="decimal"
-                  placeholder="0,00"
-                  value={salario}
-                  onChange={(e) => setSalario(e.target.value.replace(/[^\d.,]/g, ""))}
-                />
-              </Rotulo>
-            ) : (
-              <div />
-            )}
+            <Rotulo texto="Salário (R$)">
+              <input
+                className={inputCls}
+                inputMode="decimal"
+                placeholder="0,00"
+                value={salario}
+                onChange={(e) => setSalario(e.target.value.replace(/[^\d.,]/g, ""))}
+              />
+            </Rotulo>
           </section>
 
           <section className="border-t border-border pt-5">

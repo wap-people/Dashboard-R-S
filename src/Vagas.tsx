@@ -7,8 +7,10 @@ import {
   diasDesde,
   type Dominio,
   encerrada,
+  formatarSalario,
   type Perfil,
   type PerfilDb,
+  type Salarios,
   type VagaDb,
 } from "@/lib/dados";
 import { Numero, SkLinhas } from "@/efeitos";
@@ -18,7 +20,34 @@ import VagaForm from "@/VagaForm";
 
 const POR_PAGINA = 50;
 
+type Coluna = "id" | "cargo" | "unidade" | "area" | "recrutador" | "status" | "etapa" | "salario" | "abertura" | "dias";
+type Ordem = { col: Coluna; dir: 1 | -1 } | null;
+
+const COLUNAS: { col: Coluna; rotulo: string; direita?: boolean }[] = [
+  { col: "id", rotulo: "Nº" },
+  { col: "cargo", rotulo: "Cargo" },
+  { col: "unidade", rotulo: "Unidade" },
+  { col: "area", rotulo: "Área" },
+  { col: "recrutador", rotulo: "Recrutador" },
+  { col: "status", rotulo: "Status" },
+  { col: "etapa", rotulo: "Etapa" },
+  { col: "salario", rotulo: "Salário", direita: true },
+  { col: "abertura", rotulo: "Abertura", direita: true },
+  { col: "dias", rotulo: "Dias", direita: true },
+];
+
 type FiltroStatus = "andamento" | "todas" | string;
+
+function valorOrdem(v: VagaDb, col: Coluna, salarios: Salarios): string | number | null {
+  switch (col) {
+    case "id": return v.id;
+    case "salario": return salarios.get(v.id) ?? null;
+    case "abertura": return v.data_abertura || null;   // AAAA-MM-DD ordena certo como texto
+    case "dias": return diasDesde(v.data_abertura, v.data_fechamento) ?? null;
+    case "cargo": return v.cargo || null;
+    default: return (v[col] as string | null) || null;
+  }
+}
 
 const norm = (s: string | null | undefined) =>
   (s || "")
@@ -32,6 +61,7 @@ export default function Vagas({
   perfil,
   dominios,
   perfis,
+  salarios,
   onVagaSalva,
 }: {
   vagas: VagaDb[];
@@ -39,7 +69,8 @@ export default function Vagas({
   perfil: Perfil;
   dominios: Dominio[];
   perfis: PerfilDb[];
-  onVagaSalva: (linha?: Record<string, unknown>) => void;
+  salarios: Salarios;
+  onVagaSalva: (linha?: Record<string, unknown>, salario?: { vagaId: number; valor: number | null }) => void;
 }) {
   const admin = perfil.papel === "admin";
   const [busca, setBusca] = useState("");
@@ -50,6 +81,13 @@ export default function Vagas({
   const [pagina, setPagina] = useState(0);
   const [aberta, setAberta] = useState<VagaDb | null | "nova">(null);
   const [erroExport, setErroExport] = useState("");
+  const [ordem, setOrdem] = useState<Ordem>(null);
+
+  // 1º clique: crescente · 2º: decrescente · 3º: volta à ordem padrão (abertura mais recente).
+  const alternarOrdem = (col: Coluna) => {
+    setOrdem((o) => (!o || o.col !== col ? { col, dir: 1 } : o.dir === 1 ? { col, dir: -1 } : null));
+    setPagina(0);
+  };
 
   const unidades = useMemo(() => [...new Set(vagas.map((v) => v.unidade))].sort(), [vagas]);
   const recrutadores = useMemo(
@@ -78,8 +116,22 @@ export default function Vagas({
             norm(x).includes(q),
           ),
       )
-      .sort((a, b) => (b.data_abertura || "").localeCompare(a.data_abertura || "") || b.id - a.id);
-  }, [vagas, busca, status, unidade, recrutador, verExcluidas]);
+      .sort((a, b) => {
+        const padrao = (b.data_abertura || "").localeCompare(a.data_abertura || "") || b.id - a.id;
+        if (!ordem) return padrao;
+        const va = valorOrdem(a, ordem.col, salarios);
+        const vb = valorOrdem(b, ordem.col, salarios);
+        // Vazio fica sempre no fim, nas duas direções.
+        const vazioA = va === null || va === "";
+        const vazioB = vb === null || vb === "";
+        if (vazioA || vazioB) return vazioA === vazioB ? padrao : vazioA ? 1 : -1;
+        const cmp =
+          typeof va === "number" && typeof vb === "number"
+            ? va - vb
+            : String(va).localeCompare(String(vb), "pt-BR", { sensitivity: "base", numeric: true });
+        return cmp * ordem.dir || padrao;
+      });
+  }, [vagas, busca, status, unidade, recrutador, verExcluidas, ordem, salarios]);
 
   const total = filtradas.length;
   const paginas = Math.max(1, Math.ceil(total / POR_PAGINA));
@@ -88,12 +140,6 @@ export default function Vagas({
 
   const exportar = async () => {
     setErroExport("");
-    let salarios = new Map<number, number | null>();
-    if (admin) {
-      const { data, error } = await supabase.from("vagas_salario").select("vaga_id,salario").range(0, 9999);
-      if (error) return setErroExport(mensagemErro(error));
-      salarios = new Map((data ?? []).map((s) => [s.vaga_id as number, s.salario as number | null]));
-    }
     const cab = [
       "Nº",
       "Data Abertura",
@@ -111,7 +157,7 @@ export default function Vagas({
       "Etapa atual",
       "Publicação",
       "Regime",
-      ...(admin ? ["Salário"] : []),
+      "Salário",
       "Turno",
       "Contratado",
       "Data Fechamento",
@@ -138,7 +184,7 @@ export default function Vagas({
       v.etapa,
       v.publicacao,
       v.regime,
-      ...(admin ? [salarios.get(v.id)?.toLocaleString("pt-BR", { minimumFractionDigits: 2 }) ?? ""] : []),
+      salarios.get(v.id)?.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) ?? "",
       v.turno,
       v.contratado,
       dataBR(v.data_fechamento),
@@ -158,7 +204,7 @@ export default function Vagas({
   };
 
   const cols =
-    "56px minmax(0,2fr) minmax(0,1.1fr) minmax(0,1.1fr) minmax(0,.9fr) 110px minmax(0,1.2fr) 92px 60px";
+    "56px minmax(0,2fr) minmax(0,1.1fr) minmax(0,1.1fr) minmax(0,.9fr) 110px minmax(0,1.2fr) 118px 100px 64px";
 
   return (
     <div className="mx-auto max-w-[1680px] px-[14px] pt-4 pb-14 md:px-8">
@@ -260,16 +306,40 @@ export default function Vagas({
 
       <section className="glass glass-strong entrar mt-3 overflow-hidden" style={{ animationDelay: "70ms" }}>
         <div className="overflow-x-auto">
-          <div className="min-w-[980px]">
+          <div className="min-w-[1100px]">
             <div
+              role="row"
               className="grid border-b border-border bg-surface-alt text-[10.5px] font-bold tracking-[.07em] text-muted-foreground uppercase"
               style={{ gridTemplateColumns: cols }}
             >
-              {["Nº", "Cargo", "Unidade", "Área", "Recrutador", "Status", "Etapa", "Abertura", "Dias"].map((h, i) => (
-                <span key={h} className={`px-3 py-[10px] ${i >= 7 ? "text-right" : ""}`}>
-                  {h}
-                </span>
-              ))}
+              {COLUNAS.map(({ col, rotulo, direita }) => {
+                const ativa = ordem?.col === col;
+                const seta = !ativa ? "↕" : ordem.dir === 1 ? "↑" : "↓";
+                return (
+                  <span
+                    key={col}
+                    role="columnheader"
+                    aria-sort={!ativa ? "none" : ordem.dir === 1 ? "ascending" : "descending"}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => alternarOrdem(col)}
+                      title={`Ordenar por ${rotulo.toLowerCase()}`}
+                      className={`group flex w-full items-center gap-1 px-3 py-[10px] uppercase transition-colors hover:text-foreground ${
+                        direita ? "justify-end text-right" : "text-left"
+                      } ${ativa ? "text-foreground" : ""}`}
+                    >
+                      {rotulo}
+                      <span
+                        aria-hidden="true"
+                        className={`text-[11px] leading-none ${ativa ? "opacity-100" : "opacity-0 group-hover:opacity-50 group-focus-visible:opacity-50"}`}
+                      >
+                        {seta}
+                      </span>
+                    </button>
+                  </span>
+                );
+              })}
             </div>
             {carregando && vagas.length === 0 && <SkLinhas n={10} />}
             <div className="lista-cascata">
@@ -293,6 +363,9 @@ export default function Vagas({
                     <Pilula texto={v.status} cor={corStatus(v.status)} />
                   </span>
                   <span className="truncate px-3 py-[10px] text-muted-foreground">{v.etapa}</span>
+                  <span className="truncate px-3 py-[10px] text-right">
+                    {salarios.get(v.id) != null ? formatarSalario(salarios.get(v.id)) : <span className="text-faint">—</span>}
+                  </span>
                   <span className="px-3 py-[10px] text-right">{dataBR(v.data_abertura)}</span>
                   <span
                     className={`px-3 py-[10px] text-right font-bold ${
@@ -340,9 +413,9 @@ export default function Vagas({
           dominios={dominios}
           perfis={perfis}
           onFechar={() => setAberta(null)}
-          onSalvo={(linha) => {
+          onSalvo={(linha, salario) => {
             setAberta(null);
-            onVagaSalva(linha);
+            onVagaSalva(linha, salario);
           }}
         />
       )}
