@@ -138,4 +138,28 @@
     color: var(--color-foreground);
     font-family: var(--font-sans);
   }
+
+  /*
+   * Mãozinha em tudo que é clicável. O Tailwind v4 deixou de pôr cursor: pointer
+   * nos botões por padrão; aqui ele volta para botões, links, abas, listas
+   * suspensas, caixas de marcar e rótulos que as envolvem. Desabilitado mostra
+   * o "proibido".
+   */
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]),
+  [role="tab"],
+  a[href],
+  select:not(:disabled),
+  summary,
+  input[type="checkbox"]:not(:disabled),
+  input[type="radio"]:not(:disabled),
+  input[type="date"]:not(:disabled):not([readonly])::-webkit-calendar-picker-indicator,
+  label:has(> input[type="checkbox"], > input[type="radio"]) {
+    cursor: pointer;
+  }
+  button:disabled,
+  select:disabled,
+  [aria-disabled="true"] {
+    cursor: not-allowed;
+  }
 }
