@@ -375,9 +375,9 @@ function Area({ perfil, aoExpirar }: { perfil: Perfil; aoExpirar: () => void }) 
             dominios={dominios}
             perfis={perfis}
             salarios={salarios}
-            onVagaSalva={(linha, salario) => {
-              if (linha) aplicarVagas([linha]);
-              if (salario) aplicarSalario(salario.vagaId, salario.valor);
+            onVagaSalva={(linhas, salariosSalvos) => {
+              aplicarVagas(linhas);
+              salariosSalvos.forEach((s) => aplicarSalario(s.vagaId, s.valor));
             }}
           />
         </>

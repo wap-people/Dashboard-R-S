@@ -60,25 +60,57 @@ const fmtValor = (v: unknown) => {
   return String(v);
 };
 
+/**
+ * Base para duplicar: mantém o que define a posição (cargo, área, unidade,
+ * requisitante, recrutador, tipo, regime, base, turno, publicação...) e zera o
+ * que é de cada processo (status, etapa, datas, contratado, substituído,
+ * código Pandapé, origem e observações).
+ */
+const paraDuplicar = (modelo: VagaDb, perfil: Perfil): Form => {
+  const f = paraForm(modelo, perfil);
+  f.status = "Aberta";
+  f.etapa = "Alinhamento";
+  f.data_abertura = hoje();
+  for (const c of ["data_fechamento", "data_admissao", "contratado", "substituido", "cod_pandape", "origem", "observacoes"] as const)
+    if (c in f) f[c as CampoEditavel] = "";
+  return f;
+};
+
+/** Quantas vagas iguais dá para cadastrar de uma vez. */
+const MAX_LOTE = 50;
+
+export type SalarioSalvo = { vagaId: number; valor: number | null };
+
 export default function VagaForm({
   vaga,
+  modelo = null,
+  salarioModelo = "",
   perfil,
   dominios,
   perfis,
   onFechar,
   onSalvo,
+  onDuplicar,
 }: {
   vaga: VagaDb | null;
+  /** Vaga usada como ponto de partida de uma nova (botão Duplicar). */
+  modelo?: VagaDb | null;
+  /** Salário da vaga modelo, já formatado (ex.: "3.500,00"). */
+  salarioModelo?: string;
   perfil: Perfil;
   dominios: Dominio[];
   perfis: PerfilDb[];
   onFechar: () => void;
-  onSalvo: (linha?: Record<string, unknown>, salario?: { vagaId: number; valor: number | null }) => void;
+  onSalvo: (linhas: Record<string, unknown>[], salarios: SalarioSalvo[]) => void;
+  onDuplicar?: (modelo: VagaDb, salario: string) => void;
 }) {
   const admin = perfil.papel === "admin";
-  const [form, setForm] = useState<Form>(() => paraForm(vaga, perfil));
-  const [salario, setSalario] = useState("");
+  const [form, setForm] = useState<Form>(() => (!vaga && modelo ? paraDuplicar(modelo, perfil) : paraForm(vaga, perfil)));
+  // Na duplicação o salário já vem preenchido e conta como novo (será gravado).
+  const [salario, setSalario] = useState(!vaga && modelo ? salarioModelo : "");
   const [salarioOrig, setSalarioOrig] = useState("");
+  const [copias, setCopias] = useState("1");
+  const nCopias = vaga ? 1 : Math.min(MAX_LOTE, Math.max(1, Math.floor(Number(copias) || 1)));
   const [aba, setAba] = useState<"dados" | "historico">("dados");
   const [abaAlvo, setAbaAlvo] = useState<"dados" | "historico">("dados");
   const [lado, setLado] = useState<"" | "entra-dir" | "entra-esq">("");
@@ -183,17 +215,25 @@ export default function VagaForm({
     setConflito(false);
     if (!form.cargo.trim()) return setErro("Informe o cargo.");
     if (!form.unidade) return setErro("Escolha a unidade.");
+    const num = salario.trim() === "" ? null : Number(salario.replace(/\./g, "").replace(",", "."));
+    if (num !== null && isNaN(num)) return setErro("Salário inválido. Use apenas números, por exemplo 3500,00.");
+    if (!vaga && String(nCopias) !== copias.trim())
+      return setErro(`Informe quantas vagas cadastrar: um número de 1 a ${MAX_LOTE}.`);
     setSalvando(true);
     try {
       const payload = montarPayload();
-      let id = vaga?.id;
-      let salva: Record<string, unknown> | undefined;
-      let salarioSalvo: { vagaId: number; valor: number | null } | undefined;
+      let ids: number[] = vaga ? [vaga.id] : [];
+      let salvas: Record<string, unknown>[] = [];
+      const salariosSalvos: SalarioSalvo[] = [];
       if (!vaga) {
-        const { data, error } = await supabase.from("vagas").insert(payload).select(COLUNAS_VAGA).single();
+        // Lote: uma única chamada grava todas as cópias (o banco audita cada uma).
+        const { data, error } = await supabase
+          .from("vagas")
+          .insert(Array.from({ length: nCopias }, () => ({ ...payload })))
+          .select(COLUNAS_VAGA);
         if (error) throw error;
-        salva = data as Record<string, unknown>;
-        id = salva.id as number;
+        salvas = (data ?? []) as unknown as Record<string, unknown>[];
+        ids = salvas.map((s) => s.id as number);
       } else if (Object.keys(payload).length) {
         const { data, error } = await supabase
           .from("vagas")
@@ -207,18 +247,23 @@ export default function VagaForm({
           setSalvando(false);
           return;
         }
-        salva = data[0] as Record<string, unknown>;
+        salvas = [data[0] as Record<string, unknown>];
       }
-      if (id && salario !== salarioOrig) {
-        const num = salario.trim() === "" ? null : Number(salario.replace(/\./g, "").replace(",", "."));
-        if (num !== null && isNaN(num)) throw new Error("Salário inválido. Use apenas números, por exemplo 3500,00.");
-        const { error } = await supabase.from("vagas_salario").upsert({ vaga_id: id, salario: num });
-        if (error) throw error;
-        salarioSalvo = { vagaId: id, valor: num };
+      // Salário: na vaga nova só grava se foi informado; na edição, se mudou.
+      if (ids.length && salario !== salarioOrig && (vaga || num !== null)) {
+        const { error } = await supabase
+          .from("vagas_salario")
+          .upsert(ids.map((vaga_id) => ({ vaga_id, salario: num })));
+        if (error) {
+          // As vagas já foram gravadas: mostra na lista e avisa do salário.
+          onSalvo(salvas, []);
+          throw new Error(`As vagas foram salvas, mas o salário não: ${mensagemErro(error)} Abra a vaga e tente de novo.`);
+        }
+        salariosSalvos.push(...ids.map((vagaId) => ({ vagaId, valor: num })));
       }
       // Vaga que acabou de ser fechada: alguém foi contratado. Confete.
       if (form.status === "Fechada" && vaga?.status !== "Fechada") confete();
-      onSalvo(salva, salarioSalvo);
+      onSalvo(salvas, salariosSalvos);
     } catch (e) {
       setErro(mensagemErro(e));
     } finally {
@@ -244,7 +289,7 @@ export default function VagaForm({
     setSalvando(false);
     if (error) return setErro(mensagemErro(error));
     if (!data?.length) return setConflito(true);
-    onSalvo(data[0] as Record<string, unknown>);
+    onSalvo([data[0] as Record<string, unknown>], []);
   };
 
   const campoTexto = (c: CampoEditavel, extra?: { obrigatorio?: boolean; tipo?: string; max?: number }) => (
@@ -278,13 +323,15 @@ export default function VagaForm({
 
   return (
     <Modal
-      titulo={vaga ? `Vaga nº ${vaga.id} · ${vaga.cargo}` : "Nova vaga"}
+      titulo={vaga ? `Vaga nº ${vaga.id} · ${vaga.cargo}` : modelo ? `Nova vaga · cópia da nº ${modelo.id}` : "Nova vaga"}
       subtitulo={
         vaga
           ? `Última alteração em ${dataHoraBR(vaga.atualizado_em)} · versão ${vaga.versao}${
               vaga.linha_planilha ? ` · linha ${vaga.linha_planilha} da planilha antiga` : ""
             }`
-          : "Campos com * são obrigatórios"
+          : modelo
+            ? "Dados da posição copiados; status, datas, contratado e observações começam em branco. Revise e salve."
+            : "Campos com * são obrigatórios"
       }
       onFechar={() => {
         if (!alterado || window.confirm("Descartar as alterações não salvas?")) onFechar();
@@ -322,11 +369,43 @@ export default function VagaForm({
               </Botao>
             </Bolha>
           </div>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {vaga && !excluida && onDuplicar && (
+              <Botao
+                disabled={alterado}
+                title={alterado ? "Salve ou descarte as alterações antes de duplicar" : "Abrir uma nova vaga com os dados desta"}
+                onClick={() => onDuplicar(vaga, salarioOrig)}
+              >
+                Duplicar
+              </Botao>
+            )}
+            {!vaga && (
+              <label className="flex items-center gap-2 text-[12px] font-semibold text-muted-foreground">
+                Criar quantas vagas
+                <input
+                  className={`${inputCls} w-[72px] text-center`}
+                  type="number"
+                  inputMode="numeric"
+                  min={1}
+                  max={MAX_LOTE}
+                  value={copias}
+                  title={`Cadastra de uma vez até ${MAX_LOTE} vagas iguais, cada uma com seu número`}
+                  onChange={(e) => setCopias(e.target.value)}
+                />
+              </label>
+            )}
             <Botao onClick={onFechar}>Fechar</Botao>
             {!excluida && (
               <Botao tipo="primario" disabled={!!vaga && !alterado} carregando={salvando} onClick={() => void salvar()}>
-                {salvando ? "Salvando..." : vaga ? "Salvar alterações" : "Cadastrar vaga"}
+                {salvando
+                  ? "Salvando..."
+                  : vaga
+                    ? "Salvar alterações"
+                    : String(nCopias) !== copias.trim()
+                      ? "Cadastrar vagas"
+                      : nCopias > 1
+                        ? `Cadastrar ${nCopias} vagas`
+                      : "Cadastrar vaga"}
               </Botao>
             )}
           </div>

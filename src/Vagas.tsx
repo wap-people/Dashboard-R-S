@@ -16,7 +16,7 @@ import {
 import { Numero, SkLinhas } from "@/efeitos";
 import { mensagemErro, supabase } from "@/lib/supabase";
 import { Botao, corStatus, inputCls, Pilula } from "@/ui";
-import VagaForm from "@/VagaForm";
+import VagaForm, { type SalarioSalvo } from "@/VagaForm";
 
 const POR_PAGINA = 50;
 
@@ -70,7 +70,7 @@ export default function Vagas({
   dominios: Dominio[];
   perfis: PerfilDb[];
   salarios: Salarios;
-  onVagaSalva: (linha?: Record<string, unknown>, salario?: { vagaId: number; valor: number | null }) => void;
+  onVagaSalva: (linhas: Record<string, unknown>[], salarios: SalarioSalvo[]) => void;
 }) {
   const admin = perfil.papel === "admin";
   const [busca, setBusca] = useState("");
@@ -79,7 +79,9 @@ export default function Vagas({
   const [recrutador, setRecrutador] = useState("");
   const [verExcluidas, setVerExcluidas] = useState(false);
   const [pagina, setPagina] = useState(0);
-  const [aberta, setAberta] = useState<VagaDb | null | "nova">(null);
+  // Formulário aberto: vaga existente, vaga nova, ou nova a partir de outra (Duplicar).
+  const [aberta, setAberta] = useState<VagaDb | null | "nova" | { modelo: VagaDb; salario: string }>(null);
+  const [aviso, setAviso] = useState("");
   const [erroExport, setErroExport] = useState("");
   const [ordem, setOrdem] = useState<Ordem>(null);
 
@@ -223,6 +225,14 @@ export default function Vagas({
         </div>
       </div>
       {erroExport && <p className="mb-3 text-xs font-semibold text-destructive">{erroExport}</p>}
+      {aviso && (
+        <p role="status" className="entrar mb-3 flex items-center gap-3 text-[12.5px] font-semibold text-foreground">
+          {aviso}
+          <button type="button" className="btn text-[11.5px] text-muted-foreground underline" onClick={() => setAviso("")}>
+            ok
+          </button>
+        </p>
+      )}
 
       <div className="glass glass-strong glass-sm entrar grid grid-cols-1 gap-2 p-3 md:grid-cols-[2fr_1fr_1fr_1fr_auto]">
         <input
@@ -408,14 +418,30 @@ export default function Vagas({
 
       {aberta && (
         <VagaForm
-          vaga={aberta === "nova" ? null : aberta}
+          key={aberta === "nova" ? "nova" : "modelo" in aberta ? `copia-${aberta.modelo.id}` : `vaga-${aberta.id}`}
+          vaga={aberta === "nova" || "modelo" in aberta ? null : aberta}
+          modelo={aberta !== "nova" && "modelo" in aberta ? aberta.modelo : null}
+          salarioModelo={aberta !== "nova" && "modelo" in aberta ? aberta.salario : ""}
           perfil={perfil}
           dominios={dominios}
           perfis={perfis}
           onFechar={() => setAberta(null)}
-          onSalvo={(linha, salario) => {
+          onDuplicar={(modelo, salario) => setAberta({ modelo, salario })}
+          onSalvo={(linhas, salariosSalvos) => {
+            const nova = aberta === "nova" || "modelo" in aberta;
             setAberta(null);
-            onVagaSalva(linha, salario);
+            onVagaSalva(linhas, salariosSalvos);
+            if (nova && linhas.length) {
+              const ids = linhas.map((l) => l.id as number).sort((a, b) => a - b);
+              setAviso(
+                ids.length === 1
+                  ? `Vaga nº ${ids[0]} cadastrada.`
+                  : `${ids.length} vagas cadastradas: nº ${ids[0]} a ${ids[ids.length - 1]}.`,
+              );
+              // As novas aparecem no topo: volta à ordem padrão e à primeira página.
+              setOrdem(null);
+              setPagina(0);
+            }
           }}
         />
       )}
